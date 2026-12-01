@@ -66,6 +66,10 @@ class Report:
                 parts.append(
                     f"{u['indexed_not_offered_count']} in indexes but not in apt upgrade (phasing/hold/pin?)"
                 )
+            if u.get("needs_pro_count"):
+                parts.append(
+                    f"{u['needs_pro_count']} fixed only in Ubuntu Pro (ESM) — attach Pro or remove the package"
+                )
             detail = "; ".join(parts) if parts else "installed below USN fixed versions"
             self.actions.append(f"{u['id']} ({u['title']}) — {detail}.")
 
@@ -87,6 +91,8 @@ class Report:
         elif any(u.get("needs_upgrade") for u in self.usns_apply):
             if any(u.get("awaiting_index_count") for u in self.usns_apply):
                 self.subject_detail = "USN applies — fix not in apt yet"
+            elif any(u.get("needs_pro_count") for u in self.usns_apply):
+                self.subject_detail = "USN fix needs Ubuntu Pro (ESM)"
             else:
                 self.subject_detail = "USN applies — review apt policy"
         elif self.usns_apply:
@@ -231,6 +237,11 @@ def usn_fixed_versions(detail: dict, codename: str) -> dict[str, str]:
     return fixed
 
 
+def is_esm_version(version: str) -> bool:
+    """ESM fixes (esm-apps/esm-infra) carry 'esm' in the version, e.g. 1.2-3ubuntu0.1~esm1."""
+    return "esm" in version.lower()
+
+
 def packages_below_usn_fix(
     hit: list[str],
     versions: dict[str, str],
@@ -253,6 +264,9 @@ def packages_below_usn_fix(
             state = "ready"
         elif candidate and dpkg_version_ge(candidate, required):
             state = "indexed_not_offered"
+        elif is_esm_version(required):
+            # Only published in the Ubuntu Pro ESM repos: waiting on the mirror will never help.
+            state = "needs_pro"
         else:
             state = "awaiting_index"
         behind.append(
@@ -271,10 +285,12 @@ def usn_availability_counts(behind: list[dict]) -> dict[str, int]:
     ready = sum(1 for b in behind if b.get("state") == "ready")
     awaiting = sum(1 for b in behind if b.get("state") == "awaiting_index")
     indexed = sum(1 for b in behind if b.get("state") == "indexed_not_offered")
+    needs_pro = sum(1 for b in behind if b.get("state") == "needs_pro")
     return {
         "ready_count": ready,
         "awaiting_index_count": awaiting,
         "indexed_not_offered_count": indexed,
+        "needs_pro_count": needs_pro,
     }
 
 
@@ -283,16 +299,23 @@ def suggest_apt_commands(report: Report) -> list[str]:
     usn_ready = any(u.get("ready_count") for u in report.usns_apply)
     usn_awaiting = any(u.get("awaiting_index_count") for u in report.usns_apply)
     usn_indexed = any(u.get("indexed_not_offered_count") for u in report.usns_apply)
+    usn_needs_pro = any(u.get("needs_pro_count") for u in report.usns_apply)
 
     if report.security_upgradable or usn_ready:
         cmds.append("sudo apt update && sudo apt upgrade -y")
     elif usn_awaiting:
         cmds.append("sudo apt update   # recheck when USN fixed versions hit your mirrors")
         cmds.append("apt-cache policy <package>   # Candidate should reach USN fixed version")
+        cmds.append(
+            "grep -A1 noble-security /etc/apt/sources.list.d/*.sources   # a lagging mirror for the security pocket delays fixes; security.ubuntu.com is canonical"
+        )
     if usn_indexed:
         cmds.append(
             "sudo apt -o APT::Get::Always-Include-Phased-Updates=true upgrade"
         )
+    if usn_needs_pro:
+        cmds.append("pro status   # ESM-only fixes: 'sudo pro attach <token>' (free for 5 machines)")
+        cmds.append("apt-cache rdepends --installed <package>   # or remove it if nothing needs it")
     if report.reboot_required:
         cmds.append("sudo reboot   # after you schedule a window")
     return cmds
@@ -394,6 +417,8 @@ def plain_text(report: Report, ai_section: str | None) -> str:
                 tag = "AWAITING APT INDEX"
             elif u.get("indexed_not_offered_count") and not u.get("ready_count"):
                 tag = "IN INDEX — NOT OFFERED"
+            elif u.get("needs_pro_count") and not u.get("ready_count"):
+                tag = "NEEDS UBUNTU PRO (ESM)"
             lines.append(f"  {u['id']}: {u['title']} [{tag}]")
             lines.append(f"    {u['url']}")
             for b in u.get("packages_behind") or []:
@@ -403,6 +428,7 @@ def plain_text(report: Report, ai_section: str | None) -> str:
                     "ready": "apt upgrade will install",
                     "awaiting_index": f"apt Candidate {cand} — fix not published on mirror yet",
                     "indexed_not_offered": f"apt Candidate {cand} — at/above fix but not upgradable",
+                    "needs_pro": f"apt Candidate {cand} — fix only in Ubuntu Pro ESM",
                 }.get(state, "")
                 suffix = f" ({state_note})" if state_note else ""
                 lines.append(
@@ -462,6 +488,8 @@ def html_report(report: Report, ai_section: str | None) -> str:
             badge = ("awaiting apt index", "#d97706")
         elif u.get("indexed_not_offered_count"):
             badge = ("in index — check phasing", "#b45309")
+        elif u.get("needs_pro_count"):
+            badge = ("needs Ubuntu Pro (ESM)", "#7c3aed")
         else:
             badge = ("review", "#64748b")
         badge_label, badge_bg = badge
@@ -474,6 +502,8 @@ def html_report(report: Report, ai_section: str | None) -> str:
                 extra = f" · apt Candidate {esc(cand)}"
             elif state == "indexed_not_offered":
                 extra = f" · Candidate {esc(cand)} (not in apt upgrade)"
+            elif state == "needs_pro":
+                extra = f" · apt Candidate {esc(cand)} (ESM only)"
             ver_rows += (
                 f"<li style='font-family:monospace;font-size:12px;'>"
                 f"{esc(b['name'])}: {esc(b['installed'])} → USN {esc(b['fixed'])}"
