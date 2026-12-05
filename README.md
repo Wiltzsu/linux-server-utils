@@ -8,7 +8,7 @@ Scripts and notes I use to set up and look after my own Ubuntu servers. The scri
 | --- | --- |
 | [monitoring/ubuntu-vuln-watch](monitoring/ubuntu-vuln-watch/README.md) | Daily check of recent Ubuntu security notices against installed package versions. Emails only what actually affects the host, and whether the fix can be installed yet. |
 | [monitoring/server-monitoring](monitoring/server-monitoring/README.md) | Cron script that mails when load, disk or RAM go over a limit, at most once an hour while the problem lasts. |
-| [backup/database-backup](backup/database-backup/README.md) | Timestamped, gzipped `mysqldump`s with local retention. |
+| [backup/database-backup](backup/database-backup/README.md) | MySQL and PostgreSQL dumps for a list of databases, root-only, with local retention. |
 | [backup/restic-vault](backup/restic-vault/README.md) | restic copies of the dumps to off-server storage. |
 | [user/create-user.sh](user/create-user.sh) | New sudo user with generated password and passphrase-protected SSH key. |
 | [user/setup-github-deploy-key.sh](user/setup-github-deploy-key.sh) | Separate passphrase-free key for GitHub Actions deploys. |

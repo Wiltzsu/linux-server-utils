@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.7.0] - 2026-12-05
+
+### Changed
+- **`backup/database-backup/database-backup.sh`**: Backs up a list of databases instead of one hardcoded name: MySQL with `mysqldump --single-transaction`, PostgreSQL with `pg_dump -Fc`. Settings moved out of the script into `/etc/database-backup.conf` (new `database-backup.conf.example`). Dumps are now root-only (`700` dir, `600` files), written to `*.tmp` first, and one failed database no longer stops the others; the script exits 1 and names it. Optional `HEARTBEAT_URL`. Retention covers both file types.
+
+---
+
 ## [1.6.0] - 2026-11-23
 
 ### Added
