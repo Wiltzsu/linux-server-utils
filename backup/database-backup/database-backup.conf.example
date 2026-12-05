@@ -1,0 +1,13 @@
+# Copy to /etc/database-backup.conf (root, mode 600) and edit.
+# Lists are space-separated.
+
+MYSQL_DATABASES="example_app example_wp"
+POSTGRES_DATABASES="example_pg"
+
+# MYSQL_USER="root"          # root + auth_socket needs no password
+# BACKUP_DIR="/var/backups/db"
+# RETENTION_DAYS=7           # local only, restic keeps its own history
+
+# Optional heartbeat (e.g. Better Stack). The script calls the URL on
+# success and URL/fail when any dump fails.
+# HEARTBEAT_URL="https://uptime.betterstack.com/api/v1/heartbeat/XXXX"
