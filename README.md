@@ -7,7 +7,7 @@ Scripts and notes I use to set up and look after my own Ubuntu servers. The scri
 | Path | What it does |
 | --- | --- |
 | [monitoring/ubuntu-vuln-watch](monitoring/ubuntu-vuln-watch/README.md) | Daily check of recent Ubuntu security notices against installed package versions. Emails only what actually affects the host, and whether the fix can be installed yet. |
-| [monitoring/server-monitoring](monitoring/server-monitoring/README.md) | Cron script that mails when load, disk or RAM go over a limit, at most once an hour while the problem lasts. |
+| [monitoring/server-monitoring](monitoring/server-monitoring/README.md) | Cron script that mails when load (5-minute average), disk or RAM go over a limit, with the likely cause (busiest processes, recent cron jobs), at most once an hour while the problem lasts, and again when it recovers. |
 | [backup/database-backup](backup/database-backup/README.md) | MySQL and PostgreSQL dumps for a list of databases, root-only, with local retention. |
 | [backup/restic-vault](backup/restic-vault/README.md) | restic copies of the dumps to off-server storage. |
 | [user/create-user.sh](user/create-user.sh) | New sudo user with generated password and passphrase-protected SSH key. |
