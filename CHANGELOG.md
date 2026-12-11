@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.8.1] - 2026-12-11
+
+### Fixed
+- **`monitoring/ubuntu-vuln-watch/build_email.py`**: Packages that were removed but not purged (dpkg state `rc`, only config files left) no longer count as installed, so USNs against them stop showing up as false findings.
+
+---
+
 ## [1.8.0] - 2026-12-11
 
 ### Changed
