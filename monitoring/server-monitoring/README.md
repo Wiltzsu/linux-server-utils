@@ -50,19 +50,18 @@ The load check uses the 5-minute average on purpose: the 1-minute value jumps wh
 
 ## Usage
 
-Make the script executable:
+Run it manually as root (it reads the journal):
 
 ```bash
-chmod +x server-resources.sh
+sudo ./server-resources.sh
 ```
 
-Run it manually:
+If any threshold is exceeded, you will receive an email alert. To see what an alert looks like without sending one, force a limit and print the mail:
 
 ```bash
-./server-resources.sh
+sudo DRY_RUN=1 MAX_LOAD=0 ./server-resources.sh      # plain-text part
+sudo DRY_RUN=html MAX_LOAD=0 ./server-resources.sh   # HTML part
 ```
-
-If any threshold is exceeded, you will receive an email alert.
 
 ---
 
@@ -71,7 +70,7 @@ If any threshold is exceeded, you will receive an email alert.
 To run the script automatically, add a root cron job (root so it can read the journal). Run it off the full minute, so it doesn't sample the burst of jobs that start at `:00`:
 
 ```bash
-crontab -e
+sudo crontab -e
 ```
 
 Add the following line:
@@ -82,7 +81,7 @@ Add the following line:
 # 2-59/5 * * * * ALERT_EMAIL=you@example.com MAX_DISK=90 DASHBOARD_URL=https://dashboard.example.com /path/to/monitoring/server-monitoring/server-resources.sh
 ```
 
-Replace `/path/to/monitoring/server-monitoring/` with the actual path on your server.
+Replace `/path/to/monitoring/server-monitoring/` with the actual path on your server. With the platform repo, Ansible installs this cron line for you (`linux_server_utils_cron_jobs`).
 
 ---
 
