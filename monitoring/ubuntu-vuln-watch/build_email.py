@@ -108,18 +108,20 @@ def run(cmd: list[str]) -> str:
 
 
 def installed_packages() -> set[str]:
-    out = run(["dpkg-query", "-W", "-f=${Package}\n"])
-    return {ln.strip() for ln in out.splitlines() if ln.strip()}
+    return set(installed_versions())
 
 
 def installed_versions() -> dict[str, str]:
-    out = run(["dpkg-query", "-W", "-f=${Package}\t${Version}\n"])
+    # Skip removed-but-not-purged packages (dpkg "rc"): only config files are
+    # left, so a USN against them is a false positive.
+    out = run(["dpkg-query", "-W", "-f=${db:Status-Abbrev}\t${Package}\t${Version}\n"])
     versions: dict[str, str] = {}
     for ln in out.splitlines():
-        if not ln.strip():
+        status, _, rest = ln.partition("\t")
+        if not status.startswith("ii"):
             continue
-        name, _, ver = ln.partition("\t")
-        if name:
+        name, _, ver = rest.partition("\t")
+        if name.strip():
             versions[name.strip()] = ver.strip()
     return versions
 
