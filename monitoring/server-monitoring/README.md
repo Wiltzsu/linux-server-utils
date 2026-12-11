@@ -16,13 +16,14 @@ This script monitors your server’s key resources (CPU load, disk usage, and RA
   - The mail includes load 1/5/15, a 1-second `top` sample (CPU split incl. iowait and steal, busiest processes), processes stuck waiting on disk, and the cron jobs and systemd units started in the last 10 minutes.
   - RAM alerts add `free -h` and the top 10 processes by memory; disk alerts add the largest directories on `/`.
   - Sends a short "recovered" mail once all values are back within limits.
+  - Mails have a plain-text and an HTML part: a coloured status header, a table of the values (red when over the limit) and the command output in monospace blocks, so columns line up in Gmail and other mail apps. Sent with `sendmail`, so `mailutils` is no longer needed (Postfix still is).
 
 ---
 
 ## Prerequisites
 
 - **Mail tool:**  
-  Email alerts are sent using the `mail` command. You must have a mail transfer agent (like Postfix) and `mailutils` installed and configured.  
+  Email alerts are sent with `sendmail`, so you need a mail transfer agent (like Postfix) installed and configured.  
   See [these instructions](../../docs/install-postfix-mailutils.md) for setup.
 
 ---
@@ -39,7 +40,7 @@ Each setting can be overridden with an environment variable, for example in the 
 | `MAX_RAM` | `80` | Maximum RAM usage percentage |
 | `COOLDOWN` | `3600` | Minimum seconds between alert emails |
 | `DASHBOARD_URL` | empty | Optional link (e.g. a metrics dashboard) added to every mail |
-| `DRY_RUN` | `0` | `1` prints the mail instead of sending it and leaves the state files alone |
+| `DRY_RUN` | `0` | `1` prints the plain-text mail, `html` prints the HTML part; neither sends anything or touches the state files |
 
 While a problem lasts, the script sends at most one email per `COOLDOWN`, so a 5-minute cron doesn't flood the inbox. The time of the last alert is kept in `/var/tmp/monitor-last-alert`, and `/var/tmp/monitor-alert-active` exists while a problem is ongoing (it triggers the recovery mail).
 
@@ -88,7 +89,7 @@ Replace `/path/to/monitoring/server-monitoring/` with the actual path on your se
 ## Troubleshooting
 
 - **No email received?**
-  - Ensure Postfix and mailutils are installed and configured.
+  - Ensure Postfix is installed and configured.
   - Check `/var/log/mail.log` for errors.
   - Make sure the script is executable and the cron job is set up correctly.
 

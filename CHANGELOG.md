@@ -6,6 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 - **`monitoring/server-monitoring/server-resources.sh`**: Load check uses the 5-minute average instead of the 1-minute one, so a short burst of cron jobs no longer sends a false alarm; suggested cron moved off the full minute (`2-59/5`). The alert subject names the cause, and the mail adds a 1-second `top` sample, processes waiting on disk, cron jobs and systemd units started in the last 10 minutes, top memory users (RAM alerts) and largest directories (disk alerts). New "recovered" mail when values are back within limits, optional `DASHBOARD_URL`, and `DRY_RUN=1` for testing. `bc` is no longer needed.
+- **`monitoring/server-monitoring/server-resources.sh`**: Mails are now multipart with an HTML part (status header, values table with over-limit values in red, monospace blocks for `top` and the other output) next to the plain text, sent with `sendmail`. `DRY_RUN=html` prints the HTML.
 
 ---
 
