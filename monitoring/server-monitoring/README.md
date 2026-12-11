@@ -1,6 +1,6 @@
 # Server resource monitoring script
 
-This script monitors your server’s key resources (CPU load, disk usage, and RAM usage) and sends an email alert if any threshold is exceeded.
+This script monitors your server’s key resources (CPU load, disk usage, and RAM usage) and sends an email alert if any threshold is exceeded. The alert carries enough context to see the cause, and a short mail follows when things are back to normal.
 
 ---
 
@@ -12,7 +12,10 @@ This script monitors your server’s key resources (CPU load, disk usage, and RA
   - RAM usage
 
 - **Alerts:**  
-  - Sends an email if any resource exceeds its configured threshold.
+  - Sends an email if any resource exceeds its configured threshold. The subject names the cause, e.g. `web1: load 2.40 (5m avg, 2 CPUs); disk 85%`.
+  - The mail includes load 1/5/15, a 1-second `top` sample (CPU split incl. iowait and steal, busiest processes), processes stuck waiting on disk, and the cron jobs and systemd units started in the last 10 minutes.
+  - RAM alerts add `free -h` and the top 10 processes by memory; disk alerts add the largest directories on `/`.
+  - Sends a short "recovered" mail once all values are back within limits.
 
 ---
 
@@ -31,12 +34,16 @@ Each setting can be overridden with an environment variable, for example in the 
 | Variable | Default | Meaning |
 |---|---|---|
 | `ALERT_EMAIL` | `root` | Alert recipient. Forward `root` to a real address in `/etc/aliases` (then run `newaliases`). |
-| `MAX_LOAD` | CPU count (`nproc`) | Maximum 1-minute load average |
+| `MAX_LOAD` | CPU count (`nproc`) | Maximum 5-minute load average |
 | `MAX_DISK` | `80` | Maximum root disk usage percentage |
 | `MAX_RAM` | `80` | Maximum RAM usage percentage |
 | `COOLDOWN` | `3600` | Minimum seconds between alert emails |
+| `DASHBOARD_URL` | empty | Optional link (e.g. a metrics dashboard) added to every mail |
+| `DRY_RUN` | `0` | `1` prints the mail instead of sending it and leaves the state files alone |
 
-While a problem lasts, the script sends at most one email per `COOLDOWN`, so a 5-minute cron doesn't flood the inbox. The time of the last alert is kept in `/var/tmp/monitor-last-alert`.
+While a problem lasts, the script sends at most one email per `COOLDOWN`, so a 5-minute cron doesn't flood the inbox. The time of the last alert is kept in `/var/tmp/monitor-last-alert`, and `/var/tmp/monitor-alert-active` exists while a problem is ongoing (it triggers the recovery mail).
+
+The load check uses the 5-minute average on purpose: the 1-minute value jumps whenever several cron jobs start at once (backups, logrotate and so on at midnight) and would send false alarms. Test the output with `sudo DRY_RUN=1 MAX_LOAD=0 ./server-resources.sh`.
 
 ---
 
@@ -60,7 +67,7 @@ If any threshold is exceeded, you will receive an email alert.
 
 ## Scheduling with cron
 
-To run the script automatically (e.g., every 10 minutes), add a cron job:
+To run the script automatically, add a root cron job (root so it can read the journal). Run it off the full minute, so it doesn't sample the burst of jobs that start at `:00`:
 
 ```bash
 crontab -e
@@ -69,9 +76,9 @@ crontab -e
 Add the following line:
 
 ```cron
-*/10 * * * * /path/to/monitoring/server-monitoring/server-resources.sh
+2-59/5 * * * * /path/to/monitoring/server-monitoring/server-resources.sh
 # or with overrides:
-# */5 * * * * ALERT_EMAIL=you@example.com MAX_DISK=90 /path/to/monitoring/server-monitoring/server-resources.sh
+# 2-59/5 * * * * ALERT_EMAIL=you@example.com MAX_DISK=90 DASHBOARD_URL=https://dashboard.example.com /path/to/monitoring/server-monitoring/server-resources.sh
 ```
 
 Replace `/path/to/monitoring/server-monitoring/` with the actual path on your server.
