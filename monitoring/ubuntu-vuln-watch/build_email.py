@@ -10,9 +10,14 @@ import subprocess
 import sys
 import urllib.request
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 
 _ARTIFACTS_DIR = Path(__file__).resolve().parent / "run"
+
+# A fix announced in a USN normally reaches the mirrors within a day or two.
+# Still missing after this many days points at a lagging mirror.
+MIRROR_LAG_WARN_DAYS = 3
 
 
 @dataclass
@@ -33,12 +38,16 @@ class Report:
     usns_skip: list[dict] = field(default_factory=list)
     actions: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    waiting: list[str] = field(default_factory=list)
+    stuck_waiting: bool = False
     need_attention: bool = False
     subject_detail: str = "ok"
 
     def compute_attention(self) -> None:
         self.actions.clear()
         self.warnings.clear()
+        self.waiting.clear()
+        self.stuck_waiting = False
 
         if self.reboot_required:
             pkgs = self.reboot_pkgs.strip() or "kernel or related"
@@ -57,27 +66,45 @@ class Report:
                 continue
             parts: list[str] = []
             if u.get("ready_count"):
-                parts.append(f"{u['ready_count']} upgradable via apt now")
-            if u.get("awaiting_index_count"):
-                parts.append(
-                    f"{u['awaiting_index_count']} below USN fix — fixed version not in apt indexes yet"
-                )
+                parts.append(f"{u['ready_count']} package(s) can be upgraded with apt now")
             if u.get("indexed_not_offered_count"):
                 parts.append(
-                    f"{u['indexed_not_offered_count']} in indexes but not in apt upgrade (phasing/hold/pin?)"
+                    f"{u['indexed_not_offered_count']} package(s) have the fix on the mirror "
+                    "but apt won't upgrade them (phasing, hold or pin?)"
                 )
             if u.get("needs_pro_count"):
                 parts.append(
-                    f"{u['needs_pro_count']} fixed only in Ubuntu Pro (ESM) — attach Pro or remove the package"
+                    f"{u['needs_pro_count']} package(s) are fixed only in Ubuntu Pro (ESM) — "
+                    "attach Pro or remove the package"
                 )
-            detail = "; ".join(parts) if parts else "installed below USN fixed versions"
-            self.actions.append(f"{u['id']} ({u['title']}) — {detail}.")
+            if parts:
+                self.actions.append(f"{u['id']} ({u['title']}) — {'; '.join(parts)}.")
+
+            awaiting = u.get("awaiting_index_count") or 0
+            if awaiting:
+                age = days_since(u.get("published") or "")
+                if age is not None and age >= MIRROR_LAG_WARN_DAYS:
+                    self.stuck_waiting = True
+                    self.warnings.append(
+                        f"{u['id']} ({u['title']}) — Ubuntu announced the fix {age} days ago, "
+                        f"but {awaiting} package(s) still can't be downloaded from your mirror. "
+                        "The mirror may be lagging: check that the noble-security source points at "
+                        "security.ubuntu.com (grep -A1 noble-security /etc/apt/sources.list.d/*.sources)."
+                    )
+                else:
+                    when = f" {age} day(s) ago" if age is not None else ""
+                    self.waiting.append(
+                        f"{u['id']} ({u['title']}) — fix announced{when} for {awaiting} package(s), "
+                        "not on your mirror yet. It installs automatically once it arrives."
+                    )
 
         if not self.sctp_blocked:
             self.warnings.append(
                 "SCTP is not blacklisted (relevant while CVE-2026-64564 has no noble package fix)."
             )
 
+        # Fixes that are only waiting on the mirror leave nothing to do, so they
+        # don't count as needing attention and don't trigger a mail by themselves.
         self.need_attention = bool(self.actions or self.warnings)
 
         if self.reboot_required and self.security_upgradable:
@@ -88,19 +115,31 @@ class Report:
             self.subject_detail = f"{len(self.security_upgradable)} security update(s)"
         elif any(u.get("ready_count") for u in self.usns_apply):
             self.subject_detail = "USN upgrades ready in apt"
-        elif any(u.get("needs_upgrade") for u in self.usns_apply):
-            if any(u.get("awaiting_index_count") for u in self.usns_apply):
-                self.subject_detail = "USN applies — fix not in apt yet"
-            elif any(u.get("needs_pro_count") for u in self.usns_apply):
-                self.subject_detail = "USN fix needs Ubuntu Pro (ESM)"
-            else:
-                self.subject_detail = "USN applies — review apt policy"
-        elif self.usns_apply:
-            self.subject_detail = f"{len(self.usns_apply)} USN(s) apply (review)"
+        elif any(u.get("needs_pro_count") for u in self.usns_apply):
+            self.subject_detail = "USN fix needs Ubuntu Pro (ESM)"
+        elif any(u.get("indexed_not_offered_count") for u in self.usns_apply):
+            self.subject_detail = "USN fix on mirror but not offered — review apt policy"
+        elif self.stuck_waiting:
+            self.subject_detail = "USN fix stuck — check apt mirror"
         elif self.warnings:
             self.subject_detail = "review warnings"
+        elif self.waiting:
+            self.subject_detail = "ok (fix on its way)"
         else:
             self.subject_detail = "ok"
+
+
+def days_since(published: str) -> int | None:
+    """Whole days since an ISO timestamp such as a USN's 'published' field."""
+    if not published:
+        return None
+    try:
+        when = datetime.fromisoformat(published.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    return max(0, (datetime.now(timezone.utc) - when).days)
 
 
 def run(cmd: list[str]) -> str:
@@ -299,18 +338,11 @@ def usn_availability_counts(behind: list[dict]) -> dict[str, int]:
 def suggest_apt_commands(report: Report) -> list[str]:
     cmds: list[str] = []
     usn_ready = any(u.get("ready_count") for u in report.usns_apply)
-    usn_awaiting = any(u.get("awaiting_index_count") for u in report.usns_apply)
     usn_indexed = any(u.get("indexed_not_offered_count") for u in report.usns_apply)
     usn_needs_pro = any(u.get("needs_pro_count") for u in report.usns_apply)
 
     if report.security_upgradable or usn_ready:
         cmds.append("sudo apt update && sudo apt upgrade -y")
-    elif usn_awaiting:
-        cmds.append("sudo apt update   # recheck when USN fixed versions hit your mirrors")
-        cmds.append("apt-cache policy <package>   # Candidate should reach USN fixed version")
-        cmds.append(
-            "grep -A1 noble-security /etc/apt/sources.list.d/*.sources   # a lagging mirror for the security pocket delays fixes; security.ubuntu.com is canonical"
-        )
     if usn_indexed:
         cmds.append(
             "sudo apt -o APT::Get::Always-Include-Phased-Updates=true upgrade"
@@ -389,12 +421,20 @@ def plain_text(report: Report, ai_section: str | None) -> str:
     if report.actions:
         for a in report.actions:
             lines.append(f"• {a}")
-        lines.append("")
-        lines.append("Suggested:")
-        for cmd in suggest_apt_commands(report):
-            lines.append(f"  {cmd}")
+        cmds = suggest_apt_commands(report)
+        if cmds:
+            lines.append("")
+            lines.append("Suggested:")
+            for cmd in cmds:
+                lines.append(f"  {cmd}")
     else:
-        lines.append("Nothing urgent from this scan.")
+        lines.append("Nothing to do.")
+
+    if report.waiting:
+        lines.append("")
+        lines.append("=== Waiting on Ubuntu (nothing to do) ===")
+        for w in report.waiting:
+            lines.append(f"• {w}")
 
     if report.warnings:
         lines.append("")
@@ -412,11 +452,12 @@ def plain_text(report: Report, ai_section: str | None) -> str:
 
     if report.usns_apply:
         lines.append("")
-        lines.append("=== USNs that apply to installed packages ===")
+        lines.append("=== Security notices (USNs) affecting this host ===")
+        lines.append("Ubuntu Security Notices for packages installed here that are older than the fixed version.")
         for u in report.usns_apply:
             tag = "UPGRADE READY" if u.get("ready_count") else "USN APPLIES"
             if u.get("awaiting_index_count") and not u.get("ready_count"):
-                tag = "AWAITING APT INDEX"
+                tag = "WAITING ON UBUNTU"
             elif u.get("indexed_not_offered_count") and not u.get("ready_count"):
                 tag = "IN INDEX — NOT OFFERED"
             elif u.get("needs_pro_count") and not u.get("ready_count"):
@@ -428,7 +469,7 @@ def plain_text(report: Report, ai_section: str | None) -> str:
                 state = b.get("state", "")
                 state_note = {
                     "ready": "apt upgrade will install",
-                    "awaiting_index": f"apt Candidate {cand} — fix not published on mirror yet",
+                    "awaiting_index": f"newest on your mirror is {cand} — fix not there yet",
                     "indexed_not_offered": f"apt Candidate {cand} — at/above fix but not upgradable",
                     "needs_pro": f"apt Candidate {cand} — fix only in Ubuntu Pro ESM",
                 }.get(state, "")
@@ -459,7 +500,14 @@ def html_report(report: Report, ai_section: str | None) -> str:
 
     action_items = "".join(
         f"<li>{esc(a)}</li>" for a in report.actions
-    ) or "<li>Nothing urgent from this scan.</li>"
+    ) or "<li>Nothing to do.</li>"
+    waiting_block = ""
+    if report.waiting:
+        waiting_items = "".join(f"<li>{esc(w)}</li>" for w in report.waiting)
+        waiting_block = f"""
+        <h2 style="margin:20px 0 8px;font-size:15px;color:#475569;">Waiting on Ubuntu (nothing to do)</h2>
+        <ul style="margin:0;padding-left:20px;color:#475569;">{waiting_items}</ul>
+        """
     warn_block = ""
     if report.warnings:
         warn_items = "".join(f"<li>{esc(w)}</li>" for w in report.warnings)
@@ -487,7 +535,7 @@ def html_report(report: Report, ai_section: str | None) -> str:
         if u.get("ready_count"):
             badge = ("upgrade ready", "#dc2626")
         elif u.get("awaiting_index_count"):
-            badge = ("awaiting apt index", "#d97706")
+            badge = ("waiting on Ubuntu", "#64748b")
         elif u.get("indexed_not_offered_count"):
             badge = ("in index — check phasing", "#b45309")
         elif u.get("needs_pro_count"):
@@ -501,7 +549,7 @@ def html_report(report: Report, ai_section: str | None) -> str:
             state = b.get("state", "")
             extra = ""
             if state == "awaiting_index":
-                extra = f" · apt Candidate {esc(cand)}"
+                extra = f" · newest on your mirror: {esc(cand)}"
             elif state == "indexed_not_offered":
                 extra = f" · Candidate {esc(cand)} (not in apt upgrade)"
             elif state == "needs_pro":
@@ -527,7 +575,8 @@ def html_report(report: Report, ai_section: str | None) -> str:
     usn_block = ""
     if usn_cards:
         usn_block = f"""
-        <h2 style="margin:20px 0 8px;font-size:15px;">USNs on this host</h2>
+        <h2 style="margin:20px 0 4px;font-size:15px;">Security notices (USNs) affecting this host</h2>
+        <p style="margin:0 0 8px;font-size:12px;color:#64748b;">Ubuntu Security Notices for packages installed here that are older than the fixed version.</p>
         {usn_cards}
         """
 
@@ -578,6 +627,7 @@ def html_report(report: Report, ai_section: str | None) -> str:
   <h2 style="margin:0 0 8px;font-size:15px;">Do on this host</h2>
   <ul style="margin:0 0 12px;padding-left:20px;">{action_items}</ul>
   {cmd_block}
+  {waiting_block}
   {warn_block}
   {sec_table}
   {usn_block}
