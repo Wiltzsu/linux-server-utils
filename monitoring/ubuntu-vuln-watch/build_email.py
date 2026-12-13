@@ -39,6 +39,8 @@ class Report:
     actions: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     waiting: list[str] = field(default_factory=list)
+    third_party: dict[str, list[dict]] = field(default_factory=dict)
+    esm_pending: list[dict] = field(default_factory=list)
     stuck_waiting: bool = False
     need_attention: bool = False
     subject_detail: str = "ok"
@@ -59,6 +61,26 @@ class Report:
             n = len(self.security_upgradable)
             self.actions.append(
                 f"{n} security-tagged package(s) can be upgraded now."
+            )
+
+        if self.third_party:
+            n = sum(len(v) for v in self.third_party.values())
+            repos = ", ".join(
+                f"{repo_label(o)} ({len(v)})" for o, v in sorted(self.third_party.items())
+            )
+            self.actions.append(
+                f"{n} update(s) from third-party repos: {repos}. unattended-upgrades never "
+                "installs these and Ubuntu's security notices don't cover them, so upgrade by hand."
+            )
+
+        if self.esm_pending:
+            names = ", ".join(e["package"] for e in self.esm_pending[:8])
+            more = len(self.esm_pending) - 8
+            if more > 0:
+                names += f" (+{more} more)"
+            self.actions.append(
+                f"{len(self.esm_pending)} security fix(es) published only for Ubuntu Pro: {names}. "
+                "Attach Ubuntu Pro (free for up to 5 machines) to get them, or remove the packages."
             )
 
         for u in self.usns_apply:
@@ -115,6 +137,11 @@ class Report:
             self.subject_detail = f"{len(self.security_upgradable)} security update(s)"
         elif any(u.get("ready_count") for u in self.usns_apply):
             self.subject_detail = "USN upgrades ready in apt"
+        elif self.third_party:
+            n = sum(len(v) for v in self.third_party.values())
+            self.subject_detail = f"{n} third-party update(s)"
+        elif self.esm_pending:
+            self.subject_detail = f"{len(self.esm_pending)} security fix(es) need Ubuntu Pro"
         elif any(u.get("needs_pro_count") for u in self.usns_apply):
             self.subject_detail = "USN fix needs Ubuntu Pro (ESM)"
         elif any(u.get("indexed_not_offered_count") for u in self.usns_apply):
@@ -140,6 +167,72 @@ def days_since(published: str) -> int | None:
     if when.tzinfo is None:
         when = when.replace(tzinfo=timezone.utc)
     return max(0, (datetime.now(timezone.utc) - when).days)
+
+
+def repo_label(origin: str) -> str:
+    """Readable name for an apt origin, e.g. LP-PPA-ondrej-php -> ppa:ondrej/php."""
+    if origin.startswith("LP-PPA-"):
+        owner, _, name = origin[len("LP-PPA-"):].partition("-")
+        return f"ppa:{owner}/{name}" if name else f"ppa:{owner}"
+    return origin or "unknown repo"
+
+
+def is_ubuntu_origin(origin: str) -> bool:
+    # Ubuntu, UbuntuESM, UbuntuESMApps: what unattended-upgrades is set up to install.
+    return origin.startswith("Ubuntu")
+
+
+def third_party_upgradable() -> dict[str, list[dict]]:
+    """Upgradable packages whose new version comes only from a non-Ubuntu repo, by origin."""
+    try:
+        import apt  # python3-apt, a dependency of unattended-upgrades
+    except ImportError:
+        return {}
+    by_origin: dict[str, list[dict]] = {}
+    try:
+        cache = apt.Cache()
+    except Exception:
+        return {}
+    for pkg in cache:
+        if not pkg.is_upgradable or pkg.candidate is None:
+            continue
+        origins = [o.origin for o in pkg.candidate.origins if o.origin and o.origin != "now"]
+        if not origins or any(is_ubuntu_origin(o) for o in origins):
+            continue
+        by_origin.setdefault(origins[0], []).append(
+            {
+                "name": pkg.shortname,
+                "installed": pkg.installed.version if pkg.installed else "?",
+                "candidate": pkg.candidate.version,
+            }
+        )
+    for v in by_origin.values():
+        v.sort(key=lambda e: e["name"])
+    return by_origin
+
+
+def esm_pending_fixes() -> list[dict]:
+    """Security fixes that exist only for Ubuntu Pro and can't install on this host yet."""
+    try:
+        out = subprocess.check_output(
+            ["pro", "security-status", "--format", "json"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=60,
+        )
+        data = json.loads(out)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return []
+    pending = [
+        {
+            "package": p.get("package", "?"),
+            "version": p.get("version", "?"),
+            "service": p.get("service_name", "esm"),
+        }
+        for p in data.get("packages") or []
+        if str(p.get("status", "")).startswith("pending_")  # pending_attach / pending_enable
+    ]
+    return sorted(pending, key=lambda e: e["package"])
 
 
 def run(cmd: list[str]) -> str:
@@ -341,8 +434,10 @@ def suggest_apt_commands(report: Report) -> list[str]:
     usn_indexed = any(u.get("indexed_not_offered_count") for u in report.usns_apply)
     usn_needs_pro = any(u.get("needs_pro_count") for u in report.usns_apply)
 
-    if report.security_upgradable or usn_ready:
+    if report.security_upgradable or usn_ready or report.third_party:
         cmds.append("sudo apt update && sudo apt upgrade -y")
+    if report.esm_pending:
+        cmds.append("sudo pro attach <token>   # free personal token: https://ubuntu.com/pro/dashboard")
     if usn_indexed:
         cmds.append(
             "sudo apt -o APT::Get::Always-Include-Phased-Updates=true upgrade"
@@ -450,6 +545,22 @@ def plain_text(report: Report, ai_section: str | None) -> str:
         if len(report.security_upgradable) > 20:
             lines.append(f"  … and {len(report.security_upgradable) - 20} more")
 
+    if report.third_party:
+        lines.append("")
+        lines.append("=== Third-party updates (not installed automatically) ===")
+        for origin, pkgs in sorted(report.third_party.items()):
+            lines.append(f"  {repo_label(origin)}:")
+            for e in pkgs[:15]:
+                lines.append(f"    {e['name']}: {e['installed']} → {e['candidate']}")
+            if len(pkgs) > 15:
+                lines.append(f"    … and {len(pkgs) - 15} more")
+
+    if report.esm_pending:
+        lines.append("")
+        lines.append("=== Security fixes only in Ubuntu Pro ===")
+        for e in report.esm_pending:
+            lines.append(f"  {e['package']} → {e['version']} ({e['service']})")
+
     if report.usns_apply:
         lines.append("")
         lines.append("=== Security notices (USNs) affecting this host ===")
@@ -485,7 +596,7 @@ def plain_text(report: Report, ai_section: str | None) -> str:
         lines.append(
             f"=== Other upgradable ({report.other_upgradable_count}, non-security) ==="
         )
-        lines.append("Routine updates — unattended-upgrades may handle security; these are often PHP repo pins, mesa, snapd, etc.")
+        lines.append("Ubuntu bug-fix updates, not security fixes. Not urgent: install them with apt upgrade when convenient.")
         for ln in report.other_upgradable_sample:
             lines.append(f"  {package_from_apt_line(ln)}")
 
@@ -572,6 +683,35 @@ def html_report(report: Report, ai_section: str | None) -> str:
         </div>
         """
 
+    tp_block = ""
+    if report.third_party:
+        tp_rows = ""
+        for origin, pkgs in sorted(report.third_party.items()):
+            items = "".join(
+                f"<li style='font-family:monospace;font-size:12px;'>{esc(e['name'])}: "
+                f"{esc(e['installed'])} → {esc(e['candidate'])}</li>"
+                for e in pkgs[:15]
+            )
+            if len(pkgs) > 15:
+                items += f"<li>… and {len(pkgs) - 15} more</li>"
+            tp_rows += f"<div style='margin-top:6px;'><strong>{esc(repo_label(origin))}</strong><ul style='margin:4px 0 0;padding-left:20px;color:#64748b;'>{items}</ul></div>"
+        tp_block = f"""
+        <h2 style="margin:20px 0 4px;font-size:15px;">Third-party updates (not installed automatically)</h2>
+        {tp_rows}
+        """
+
+    esm_block = ""
+    if report.esm_pending:
+        esm_items = "".join(
+            f"<li style='font-family:monospace;font-size:12px;'>{esc(e['package'])} → "
+            f"{esc(e['version'])} ({esc(e['service'])})</li>"
+            for e in report.esm_pending
+        )
+        esm_block = f"""
+        <h2 style="margin:20px 0 4px;font-size:15px;">Security fixes only in Ubuntu Pro</h2>
+        <ul style="margin:0;padding-left:20px;color:#64748b;">{esm_items}</ul>
+        """
+
     usn_block = ""
     if usn_cards:
         usn_block = f"""
@@ -630,6 +770,8 @@ def html_report(report: Report, ai_section: str | None) -> str:
   {waiting_block}
   {warn_block}
   {sec_table}
+  {tp_block}
+  {esm_block}
   {usn_block}
   {other_note}
   <p style="font-size:11px;color:#94a3b8;margin-top:24px;">Generated {esc(report.stamp)} UTC · artifacts in {esc(str(_ARTIFACTS_DIR))}/</p>
@@ -684,6 +826,11 @@ def build_report(
     security = [ln for ln in up_lines if is_security_line(ln)]
     other = [ln for ln in up_lines if not is_security_line(ln)]
 
+    third_party = third_party_upgradable()
+    third_party_pkgs = {e["name"] for v in third_party.values() for e in v}
+    other = [ln for ln in other if package_from_apt_line(ln) not in third_party_pkgs]
+    esm_pending = esm_pending_fixes()
+
     usns_apply, usns_skip = match_usns(
         notices, codename, installed, versions, upgradable_pkg
     )
@@ -703,6 +850,8 @@ def build_report(
         other_upgradable_sample=[package_from_apt_line(ln) for ln in other[:6]],
         usns_apply=usns_apply,
         usns_skip=usns_skip,
+        third_party=third_party,
+        esm_pending=esm_pending,
     )
     report.compute_attention()
     return report
@@ -750,6 +899,8 @@ def main() -> int:
         "security_upgradable_count": len(report.security_upgradable),
         "usns_apply_count": len(report.usns_apply),
         "other_upgradable_count": report.other_upgradable_count,
+        "third_party_upgradable_count": sum(len(v) for v in report.third_party.values()),
+        "esm_pending_count": len(report.esm_pending),
     }
     args.out_meta.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
 
